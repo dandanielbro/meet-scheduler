@@ -22,7 +22,11 @@ window.loadDemoBackend = async function () {
         .map((m) => ({ ...m, ...(db.users[m.userId] || {}) }));
     },
     async insertEvent(e) { db.events.push({ ...clone(e), status: 'open', decided: null }); },
-    async updateEvent(id, e) { Object.assign(db.events.find((x) => x.id === id), clone(e)); },
+    async updateEvent(id, e) {
+      const { slots, ...rest } = clone(e);
+      Object.assign(db.events.find((x) => x.id === id), rest);
+      (slots || []).forEach((s) => { const m = db.members.find((x) => x.eventId === id && x.userId === s.userId); if (m) m.slots = s.slots; });
+    },
     async addMember(eventId, userId) {
       if (!db.members.some((m) => m.eventId === eventId && m.userId === userId)) db.members.push({ eventId, userId, slots: '' });
     },

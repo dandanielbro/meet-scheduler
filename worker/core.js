@@ -84,8 +84,44 @@ async function update(p, me, store) {
   const status = p.status !== undefined ? (p.status === 'closed' ? 'closed' : 'open') : ev.status;
   let decided = ev.decided;
   if (p.decided !== undefined) decided = p.decided ? checkDecided(p.decided, ev.config) : null;
-  await store.updateEvent(ev.id, { title, place, expect, status, decided });
+  // 改日期、時段、長度、形式：每格長度不能改；大家填好的時間照日期和時刻搬到新的格子上
+  let config = ev.config, slots = null;
+  if (p.config !== undefined) {
+    const next = checkConfig({ ...ev.config, ...p.config, slotMin: ev.config.slotMin });
+    if (JSON.stringify(next) !== JSON.stringify(ev.config)) {
+      const members = await store.membersOf([ev.id]);
+      slots = members.filter((m) => m.slots).map((m) => ({ userId: m.userId, slots: remapSlots(m.slots, ev.config, next) }));
+      decided = remapDecided(decided, ev.config, next);
+      config = next;
+    }
+  }
+  await store.updateEvent(ev.id, { title, place, expect, status, decided, config, slots });
   return {};
+}
+
+// 把一個人的時間從舊設定搬到新設定：同一天、同一個時刻的格子照搬；新增的格子先算「不行」，拿掉的格子丟掉
+function remapSlots(slots, from, to) {
+  const gf = geom(from), gt = geom(to);
+  if (slots.length !== gf.days * gf.nslot) return '';
+  const shift = (to.startMin - from.startMin) / to.slotMin;
+  let out = '';
+  for (let d = 0; d < gt.days; d++) {
+    const od = from.dates.indexOf(to.dates[d]);
+    for (let s = 0; s < gt.nslot; s++) {
+      const os = s + shift;
+      out += od >= 0 && os >= 0 && os < gf.nslot ? slots[od * gf.nslot + os] : '0';
+    }
+  }
+  return out;
+}
+
+// 已定案的時段跟著搬；搬不進新的日期或時段就取消定案
+function remapDecided(d, from, to) {
+  if (!d) return null;
+  const day = to.dates.indexOf(from.dates[d.day]);
+  const shift = (from.startMin - to.startMin) / to.slotMin;
+  const start = d.start + shift, end = d.end + shift;
+  return day >= 0 && start >= 0 && end <= geom(to).nslot ? { ...d, day, start, end } : null;
 }
 
 async function del(p, me, store) {

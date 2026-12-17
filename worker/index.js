@@ -92,9 +92,14 @@ function d1Store(db) {
       'INSERT INTO events (id, owner_id, title, place, expect, config, status, decided, created_at, updated_at) VALUES (?1, ?2, ?3, ?6, ?7, ?4, \'open\', NULL, ?5, ?5)',
     ).bind(e.id, e.ownerId, e.title, JSON.stringify(e.config), now(), e.place, e.expect).run(),
 
-    updateEvent: (id, e) => db.prepare(
-      'UPDATE events SET title = ?2, status = ?3, decided = ?4, updated_at = ?5, place = ?6, expect = ?7 WHERE id = ?1',
-    ).bind(id, e.title, e.status, e.decided ? JSON.stringify(e.decided) : null, now(), e.place, e.expect).run(),
+    // 活動設定和搬過的成員時間一起寫（同一批執行，不會只改一半）
+    updateEvent: (id, e) => db.batch([
+      db.prepare(
+        'UPDATE events SET title = ?2, status = ?3, decided = ?4, updated_at = ?5, place = ?6, expect = ?7, config = ?8 WHERE id = ?1',
+      ).bind(id, e.title, e.status, e.decided ? JSON.stringify(e.decided) : null, now(), e.place, e.expect, JSON.stringify(e.config)),
+      ...(e.slots || []).map((m) => db.prepare('UPDATE members SET slots = ?3, updated_at = ?4 WHERE event_id = ?1 AND user_id = ?2')
+        .bind(id, m.userId, m.slots, now())),
+    ]),
 
     addMember: (eventId, userId) => db.prepare(
       'INSERT OR IGNORE INTO members (event_id, user_id, slots, joined_at, updated_at) VALUES (?1, ?2, \'\', ?3, ?3)',

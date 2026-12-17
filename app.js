@@ -248,6 +248,7 @@ function route() {
   window.scrollTo(0, 0);
   const q = new URLSearchParams(location.search);
   if (q.get('e')) renderEvent(q.get('e'), q.has('created'));
+  else if (q.get('edit')) renderNew(null, q.get('edit'));
   else if (q.has('new')) renderNew(q.get('copy'));
   else renderHome();
 }
@@ -323,15 +324,20 @@ function eventCard(ev) {
 }
 
 // ---------- 發起活動 ----------
-async function renderNew(copyId) {
-  document.title = '發起活動｜喬時間';
+// 發起、複製成下一輪、修改設定（editId）都用這個表單
+async function renderNew(copyId, editId) {
+  const editing = !!editId;
+  document.title = `${editing ? '修改活動設定' : '發起活動'}｜喬時間`;
   let src = null;
-  if (copyId) { try { src = (await call('get', { id: copyId })).event; } catch (err) { toast(err.message); } }
+  if (copyId || editId) { try { src = (await call('get', { id: editId || copyId })).event; } catch (err) { toast(err.message); } }
+  if (editing && !(src && src.isOwner)) return showError(new Error(src ? '只有發起人可以修改' : '找不到這個活動'));
   const today = ymd(new Date());
   const last = store.get('lastConfig', { startMin: 540, endMin: 1320, slotMin: 60, minMin: 90, mode: 'both' });
   const base = src ? src.config : last;
   const f = { startMin: base.startMin, endMin: base.endMin, slotMin: base.slotMin, minMin: base.minMin, mode: base.mode, dates: new Set() };
-  if (src) {
+  if (editing) {
+    src.config.dates.forEach((d) => f.dates.add(d));
+  } else if (src) {
     // 複製成下一輪：日期往後推整週，推到今天以後（至少推一週）
     const behind = Math.ceil((parseYmd(today) - parseYmd(src.config.dates[0])) / 864e5 / 7);
     const weeks = Math.max(1, behind);
@@ -342,7 +348,7 @@ async function renderNew(copyId) {
 
   $app.innerHTML = `
     ${demoBanner()}
-    <h1>${src ? '複製成新活動' : '發起活動'}</h1>
+    <h1>${editing ? '修改活動設定' : src ? '複製成新活動' : '發起活動'}</h1>
     <form class="card" id="newForm">
       <label for="title">活動名稱</label>
       <input id="title" required maxlength="40" placeholder="例如：讀書會 A 組" value="${esc(src ? src.title : '')}">
@@ -365,8 +371,9 @@ async function renderNew(copyId) {
         <select id="endMin">${hourOptions(1, 24, f.endMin)}</select>
       </div>
       <span class="label">每格多久</span>
-      <div class="seg" id="slotSeg">
-        <button type="button" data-v="60">1 小時</button><button type="button" data-v="30">30 分鐘</button>
+      <div class="seg" id="slotSeg">${editing
+        ? `<span class="muted">${f.slotMin === 60 ? '1 小時' : '30 分鐘'}（建立後不能改，改了大家填的時間會對不上）</span>`
+        : '<button type="button" data-v="60">1 小時</button><button type="button" data-v="30">30 分鐘</button>'}
       </div>
       <label for="minMin">活動要多久（會找大家都能連續待這麼久的時段）</label>
       <select id="minMin"></select>
@@ -377,9 +384,10 @@ async function renderNew(copyId) {
         <button type="button" data-v="offline">只有線下</button>
         <button type="button" data-v="online">只有線上</button>
       </div>
-      ${src && src.isOwner && src.members.length > 1 ? `<label class="row" style="font-weight:400">
+      ${!editing && src && src.isOwner && src.members.length > 1 ? `<label class="row" style="font-weight:400">
         <input type="checkbox" id="copyMembers" checked style="width:auto"> 帶入原本的 ${src.members.length - 1} 位成員（之後可以移除）</label>` : ''}
-      <p style="margin-top:18px"><button class="primary" type="submit" id="createBtn">建立活動</button></p>
+      ${editing ? '<p class="muted" style="margin-top:18px">已經填過的人：新增的日期或時段會先算「不行」，請他們回來補；拿掉的日期或時段，那些格子填的時間會刪掉。</p>' : ''}
+      <p style="margin-top:18px"><button class="primary" type="submit" id="createBtn">${editing ? '儲存修改' : '建立活動'}</button></p>
     </form>`;
   bindDemo();
 
@@ -430,7 +438,21 @@ async function renderNew(copyId) {
     if (expect && !(+expect >= 2 && +expect <= 50)) return toast('預計人數請填 2 到 50');
     if (config.startMin >= config.endMin) return toast('結束時間要比開始晚');
     if (config.minMin > config.endMin - config.startMin) return toast('活動長度比每天的時段還長');
-    const btn = document.getElementById('createBtn'); btn.disabled = true; btn.textContent = '建立中…';
+    const btn = document.getElementById('createBtn');
+    if (editing) {
+      const old = src.config, filled = src.members.some((m) => m.slots);
+      const cut = old.dates.some((d) => !config.dates.includes(d)) || config.startMin > old.startMin || config.endMin < old.endMin;
+      const grow = config.dates.some((d) => !old.dates.includes(d)) || config.startMin < old.startMin || config.endMin > old.endMin;
+      if (cut && filled && !confirm('你拿掉了一些日期或時段，大家在那些格子填的時間會一起刪掉，確定要改嗎？')) return;
+      btn.disabled = true; btn.textContent = '儲存中…';
+      try {
+        await call('update', { id: src.id, title: document.getElementById('title').value, place: document.getElementById('place').value, expect: +expect || 0, config });
+        toast(grow && filled ? '已更新，記得提醒大家回來補新的時段' : '已更新');
+        go(`?e=${src.id}`);
+      } catch (err) { toast(err.message); btn.disabled = false; btn.textContent = '儲存修改'; }
+      return;
+    }
+    btn.disabled = true; btn.textContent = '建立中…';
     try {
       const cm = document.getElementById('copyMembers');
       const { id } = await call('create', { title: document.getElementById('title').value, place: document.getElementById('place').value, expect: +expect || 0, config,
@@ -884,6 +906,13 @@ async function doSave(auto) {
       if (rid === routeId) { drawResult(); drawMembers(); drawHeat(); drawSaveInline(); }
     }
   } catch (err) {
+    if (err.message === '時間資料格式不對' && rid === routeId) {
+      clearTimeout(autoTimer); dirty = false;
+      await loadEv(id).catch(() => {});
+      if (rid === routeId) { setDirty(false); drawEvent(); }
+      toast('發起人剛改了日期或時段，請再畫一次');
+      busy(false); return;
+    }
     toast(err.message);
     setSaveMsg('⚠️ 儲存失敗<br>請按儲存再試一次');
   }
@@ -977,6 +1006,9 @@ function ownerCard() {
     <span class="label">加入</span>
     <div class="row"><span class="grow">${ev.status === 'open' ? '開放中：拿到連結的人都能加入' : '已關閉：只有現有成員'}</span>
       <button type="button" id="ownStatus">${ev.status === 'open' ? '關閉加入' : '重新開放'}</button></div>
+    <span class="label">日期和時段</span>
+    <p><a class="btn" href="?edit=${ev.id}" data-nav>修改日期、時段、形式</a></p>
+    <p class="muted">大家已經填好的時間會跟著搬過去。</p>
     <span class="label">下一輪</span>
     <p><a class="btn" href="?new&copy=${ev.id}" data-nav>複製成新活動</a></p>
     <p class="muted">日期往後推一週、沿用時段設定，可以帶入原本的成員再增減。</p>
