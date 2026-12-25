@@ -1,7 +1,7 @@
 // 喬時間：多人喬時間。LINE 登入確認身分，發起人自訂日期與時段，可以同時進行很多活動。
 // 每個人的時間是一串字元，第 d 天第 s 格在 d * nslot + s：0=不行 1=只能線上 2=線下可（也代表線上可）
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
-const MODE_LABEL = { both: '線下優先，湊不齊改線上', offline: '只有線下', online: '只有線上' };
+const MODE_LABEL = { both: '先約見面，湊不齊改線上', offline: '只約見面', online: '只約線上' };
 // 還沒設定好，或在自己電腦上（localhost）打開，都用示範模式
 const DEMO = !(CONFIG.API_URL && CONFIG.LIFF_ID) || ['localhost', '127.0.0.1'].includes(location.hostname);
 const DEMO_USERS = [['u-dan', 'Dan'], ['u-ming', '阿明'], ['u-hua', '小華'], ['u-kai', '阿凱'], ['u-mei', '美美']];
@@ -91,7 +91,7 @@ function canShareLine() {
 async function shareApp() {
   const text = [
     '【喬時間】揪團排時間的小工具 🙌',
-    '・用 LINE 登入就能用，不用下載\n・每個人畫出自己可以的時間\n・自動找出大家都行的時段',
+    '・用 LINE 登入就能用，不用下載\n・每個人點選自己可以的時間\n・自動找出大家都行的時段',
     `👉 點連結開始用\n${appUrl()}`,
   ].join('\n\n');
   if (canShareLine()) { liff.shareTargetPicker([{ type: 'text', text }]).catch(() => {}); return; }
@@ -193,6 +193,7 @@ function statusOf(ev) {
   if (ev.decided) return `📌 已定案：${windowLabel(c, ev.decided)}（${ev.decided.mode === 'online' ? '線上' : '線下'}）`;
   const a = analyze(ev);
   const wait = a.pending.length ? `，還在等 ${a.pending.length} 人` : '';
+  if (ev.members.length < 2) return '⏳ 等大家加入';
   if (a.joinWait) return `⏳ 還有人還沒加入（${ev.members.length}/${ev.expect} 人）`;
   if (!a.filled.length) return '⏳ 還沒有人填';
   if (a.kind) return `${a.kind === 'offline' ? '✅ 線下' : '💻 線上'}：${windowLabel(c, a.windows[0])}${a.windows.length > 1 ? ` 等 ${a.windows.length} 個時段` : ''}${wait}`;
@@ -244,7 +245,7 @@ async function go(url) {
   route();
 }
 function route() {
-  routeId++; refresher = null; renderTop(); checkVersion();
+  routeId++; refresher = null; ui.filling = false; drawSaveBar(); renderTop(); checkVersion();
   window.scrollTo(0, 0);
   const q = new URLSearchParams(location.search);
   if (q.get('e')) renderEvent(q.get('e'), q.has('created'));
@@ -305,9 +306,11 @@ async function renderHome() {
   const past = evs.filter((e) => !active.includes(e)).reverse();
   $app.innerHTML = `
     ${demoBanner()}
-    <div class="row"><h1 class="grow">我的活動</h1><a class="btn primary" href="?new" data-nav>＋ 發起</a></div>
-    ${active.length ? active.map(eventCard).join('') : `<div class="card"><p>目前沒有進行中的活動。</p>
-      <p class="muted">按「＋ 發起」建立一個，再把邀請連結貼到 LINE 群組。別人發起的活動，點邀請連結加入後也會出現在這裡。</p></div>`}
+    ${active.length ? `<div class="row"><h1 class="grow">我的活動</h1><a class="btn primary" href="?new" data-nav>＋ 發起</a></div>
+      ${active.map(eventCard).join('')}`
+    : `<div class="card hero"><h1>約朋友，<br>不用一個一個問時間</h1>
+      <p class="muted">選幾天，把連結傳到群組，<br>大家點一點就知道哪天都可以。</p>
+      <a class="btn primary big" href="?new" data-nav>發起活動</a></div>`}
     ${past.length ? `<details class="past" ${pastOpen ? 'open' : ''}><summary>已結束（${past.length}）</summary>${past.map(eventCard).join('')}</details>` : ''}`;
   bindDemo();
   if (!refresher) { refresher = renderHome; renderTop(); }
@@ -351,13 +354,8 @@ async function renderNew(copyId, editId) {
     <h1>${editing ? '修改活動設定' : src ? '複製成新活動' : '發起活動'}</h1>
     <form class="card" id="newForm">
       <label for="title">活動名稱</label>
-      <input id="title" required maxlength="40" placeholder="例如：讀書會 A 組" value="${esc(src ? src.title : '')}">
-      <label for="place">地點（選填）</label>
-      <input id="place" maxlength="100" placeholder="例如：板橋車站附近的咖啡廳，或線上會議連結" value="${esc(src ? src.place : '')}">
-      <label for="expect">預計幾個人（選填，含你自己）</label>
-      <input id="expect" type="number" inputmode="numeric" min="2" max="50" placeholder="例如 6" value="${src && src.expect ? src.expect : ''}">
-      <p class="muted">填了的話，加入的人數到齊之前不會顯示結果，免得只有一兩個人填就說找到時間。</p>
-      <span class="label">哪幾天（點日期選取，最多 ${MAX_DAYS} 天）</span>
+      <input id="title" required maxlength="40" placeholder="例如：跨年聚餐" value="${esc(src ? src.title : '')}">
+      <span class="label">哪幾天可以約？</span>
       <div class="seg" style="margin-bottom:8px">
         <button type="button" data-quick="0">這週末</button>
         <button type="button" data-quick="1">下週末</button>
@@ -365,29 +363,35 @@ async function renderNew(copyId, editId) {
       </div>
       <div class="cal" id="cal"></div>
       <p class="muted" id="dateHint"></p>
-      <span class="label">每天的時段</span>
+      <span class="label">每天幾點到幾點？</span>
       <div class="two">
         <select id="startMin">${hourOptions(0, 23, f.startMin)}</select><span>到</span>
         <select id="endMin">${hourOptions(1, 24, f.endMin)}</select>
       </div>
-      <span class="label">每格多久</span>
-      <div class="seg" id="slotSeg">${editing
-        ? `<span class="muted">${f.slotMin === 60 ? '1 小時' : '30 分鐘'}（建立後不能改，改了大家填的時間會對不上）</span>`
-        : '<button type="button" data-v="60">1 小時</button><button type="button" data-v="30">30 分鐘</button>'}
-      </div>
-      <label for="minMin">活動要多久（會找大家都能連續待這麼久的時段）</label>
+      <label for="minMin">活動大概多久？</label>
       <select id="minMin"></select>
-      <p class="muted" id="minHint"></p>
-      <span class="label">形式</span>
-      <div class="seg" id="modeSeg">
-        <button type="button" data-v="both">線下優先，湊不齊改線上</button>
-        <button type="button" data-v="offline">只有線下</button>
-        <button type="button" data-v="online">只有線上</button>
-      </div>
+      <label for="expect">幾個人要來？（含你，可以不填）</label>
+      <input id="expect" type="number" inputmode="numeric" min="2" max="50" placeholder="例如 6" value="${src && src.expect ? src.expect : ''}">
+      <p class="muted">填了，就會等人到齊才公布時間。</p>
+      <details class="more"><summary>更多設定<span class="muted" id="moreHint"></span></summary>
+        <label for="place">地點</label>
+        <input id="place" maxlength="100" placeholder="例如：板橋車站，或線上會議連結" value="${esc(src ? src.place : '')}">
+        <span class="label">見面方式</span>
+        <div class="seg" id="modeSeg">
+          <button type="button" data-v="both">先約見面，湊不齊改線上</button>
+          <button type="button" data-v="offline">只約見面</button>
+          <button type="button" data-v="online">只約線上</button>
+        </div>
+        <span class="label">時間要多細？</span>
+        <div class="seg" id="slotSeg">${editing
+          ? `<span class="muted">每 ${f.slotMin === 60 ? '1 小時' : '30 分鐘'}一格（建立後不能改）</span>`
+          : '<button type="button" data-v="60">每 1 小時</button><button type="button" data-v="30">每 30 分鐘</button>'}
+        </div>
+      </details>
       ${!editing && src && src.isOwner && src.members.length > 1 ? `<label class="row" style="font-weight:400">
         <input type="checkbox" id="copyMembers" checked style="width:auto"> 帶入原本的 ${src.members.length - 1} 位成員（之後可以移除）</label>` : ''}
       ${editing ? '<p class="muted" style="margin-top:18px">已經填過的人：新增的日期或時段會先算「不行」，請他們回來補；拿掉的日期或時段，那些格子填的時間會刪掉。</p>' : ''}
-      <p style="margin-top:18px"><button class="primary" type="submit" id="createBtn">${editing ? '儲存修改' : '建立活動'}</button></p>
+      <p style="margin-top:18px"><button class="primary big" type="submit" id="createBtn">${editing ? '儲存修改' : '建立活動'}</button></p>
     </form>`;
   bindDemo();
 
@@ -398,14 +402,17 @@ async function renderNew(copyId, editId) {
       ? `已選 ${sorted.length} 天：${sorted.map(shortDate).join('、')}` : '還沒選日期';
   };
   const drawSeg = (id, val) => document.querySelectorAll(`#${id} button`).forEach((b) => b.classList.toggle('on', b.dataset.v === String(val)));
-  // 活動長度只能選整格的倍數：每格 1 小時就只有整點長度，要 1.5 小時請改每格 30 分鐘
+  // 活動長度要是整格的倍數：選了 1.5 小時就自動改成每 30 分鐘一格，不用使用者自己去對
   const drawMin = () => {
     const sel = document.getElementById('minMin');
-    if (sel.value) f.minMin = +sel.value;
-    const opts = [30, 60, 90, 120, 150, 180, 240].filter((m) => m % f.slotMin === 0);
+    const opts = [30, 60, 90, 120, 150, 180, 240].filter((m) => !editing || m % f.slotMin === 0);
     f.minMin = opts.find((m) => m >= f.minMin) || opts[opts.length - 1];
+    if (!editing && f.minMin % f.slotMin) f.slotMin = 30;
     sel.innerHTML = opts.map((m) => `<option value="${m}" ${m === f.minMin ? 'selected' : ''}>${dur(m)}</option>`).join('');
-    document.getElementById('minHint').textContent = f.slotMin === 60 ? '每格 1 小時只能選整點長度；想要 1.5 小時，每格改選 30 分鐘。' : '';
+    drawSeg('slotSeg', f.slotMin); drawMore();
+  };
+  const drawMore = () => {
+    document.getElementById('moreHint').textContent = `　${MODE_LABEL[f.mode]}`;
   };
   drawCal(); drawSeg('slotSeg', f.slotMin); drawSeg('modeSeg', f.mode); drawMin();
 
@@ -423,8 +430,13 @@ async function renderNew(copyId, editId) {
     if (b.dataset.quick !== 'clear') weekend(+b.dataset.quick).forEach((d) => f.dates.add(d));
     drawCal();
   }));
-  document.querySelectorAll('#slotSeg button').forEach((b) => b.addEventListener('click', () => { f.slotMin = +b.dataset.v; drawSeg('slotSeg', f.slotMin); drawMin(); }));
-  document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => { f.mode = b.dataset.v; drawSeg('modeSeg', f.mode); }));
+  document.getElementById('minMin').addEventListener('change', (e) => { f.minMin = +e.target.value; drawMin(); });
+  document.querySelectorAll('#slotSeg button').forEach((b) => b.addEventListener('click', () => {
+    f.slotMin = +b.dataset.v;
+    if (f.minMin % f.slotMin) f.minMin = Math.ceil(f.minMin / f.slotMin) * f.slotMin;  // 改成每 1 小時：1.5 小時進位成 2 小時
+    drawMin();
+  }));
+  document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => { f.mode = b.dataset.v; drawSeg('modeSeg', f.mode); drawMore(); }));
 
   document.getElementById('newForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -433,7 +445,7 @@ async function renderNew(copyId, editId) {
       startMin: +document.getElementById('startMin').value, endMin: +document.getElementById('endMin').value,
       minMin: +document.getElementById('minMin').value,
     };
-    if (!config.dates.length) return toast('請至少選一天');
+    if (!config.dates.length) { document.getElementById('cal').scrollIntoView({ block: 'center' }); return toast('先選至少一天'); }
     const expect = document.getElementById('expect').value.trim();
     if (expect && !(+expect >= 2 && +expect <= 50)) return toast('預計人數請填 2 到 50');
     if (config.startMin >= config.endMin) return toast('結束時間要比開始晚');
@@ -495,7 +507,8 @@ function calendarHtml(sel) {
 }
 
 // ---------- 活動頁 ----------
-const ui = { ev: null, page: 0, draft: null, brush: '2', sel: null, seen: new Set() };
+// filling：正在填時間（畫面只剩填時間這件事）；openDay：展開選幾點的那一天
+const ui = { ev: null, page: 0, draft: null, brush: '2', sel: null, seen: new Set(), filling: false, openDay: null };
 
 function perPage() { return window.innerWidth >= 640 ? 7 : 3; }
 function pageDays() {
@@ -510,7 +523,9 @@ async function renderEvent(id, created) {
   const rid = routeId;
   try { await loadEv(id); } catch (err) { return rid === routeId && showError(err); }
   if (rid !== routeId) return;
-  ui.sel = null; ui.draft = null; ui.focus = null; ui.seen = new Set();
+  ui.sel = null; ui.draft = null; ui.focus = null; ui.seen = new Set(); ui.openDay = null; ui.brush = '2';
+  // 已經加入、還沒填的朋友：直接進到填時間。發起人先看到邀請和設定，自己按才進來
+  ui.filling = ui.ev.joined && !ui.ev.isOwner && !ui.ev.decided && !myFilled(ui.ev);
   // 預設翻到還沒過去的第一天
   const today = ymd(new Date());
   const first = ui.ev.config.dates.findIndex((d) => d >= today);
@@ -526,61 +541,104 @@ async function renderEvent(id, created) {
   renderTop();
 }
 
+// 一個畫面只做一件事：還沒加入→邀請卡；正在填→只有填時間；其他→結果
 function drawEvent(created) {
   const ev = ui.ev, c = ev.config;
   document.title = `${ev.title}｜喬時間`;
   const share = canShareLine();
-  // 版面依「這個人下一步該做什麼」排：還沒加入→加入卡在最上面；還沒填→「我的時間」排在結果前面
-  const needFill = ev.joined && !ev.decided && !myFilled(ev);
-  const remind = `<h2>提醒大家</h2>
-      <p class="muted">複製這段文字貼到 LINE 群組，會照目前的狀況自動更新，貼之前也可以先改。</p>
-      <textarea id="remindText" rows="7"></textarea>
-      <div class="row" style="margin-top:8px"><button type="button" class="primary" id="remindCopy">複製提醒文字</button>
-        ${share ? '<button type="button" id="remindShare">分享到 LINE</button>' : ''}</div>`;
-  const editor = ev.joined ? `<div class="card" id="editorCard"><h2>${needFill ? '👇 先畫你可以的時間' : '我的時間'}</h2><div id="editorWrap"></div></div>` : '';
-  $app.innerHTML = `
-    ${demoBanner()}
+  const head = `${demoBanner()}
     <h1>${esc(ev.title)}</h1>
-    <p class="muted">${esc(configSummary(c))}</p>
-    ${ev.place ? `<p>📍 ${placeHtml(ev.place)}</p>` : ''}
-    ${ev.isOwner && (created || ev.members.length < 2) ? `<div class="card"><h2>${created ? '建好了！' : ''}邀請大家加入</h2>
-      <p>把邀請連結貼到 LINE 群組，大家用 LINE 登入後按「加入」就能填時間。</p>
-      ${linkBox(inviteUrl(ev.id))}${share ? '<button type="button" id="shareBtn">分享到 LINE</button>' : ''}</div>` : ''}
-    ${ev.joined ? '' : `<div class="card">${ev.status === 'open'
-      ? `<h2>你還沒加入</h2><p>加入後就能畫出你可以的時間。</p><p><button class="primary" id="joinBtn">加入這個活動</button></p>`
-      : '<h2>發起人已關閉加入</h2><p class="muted">需要加入的話，請發起人重新開放。</p>'}</div>`}
-    ${needFill ? editor : ''}
-    <div class="card" id="result"></div>
-    ${ev.isOwner ? `<div class="card">${remind}</div>` : ''}
-    ${needFill ? '' : editor}
-    <div class="card" id="heatCard"><h2>大家的時間</h2>
-      <div id="heatWrap"></div><div class="detail" id="detail"></div></div>
-    <div class="card"><h2 id="memberTitle">成員</h2><div class="chips" id="members"></div></div>
-    ${ev.joined && !ev.isOwner ? `<details class="card"><summary><b>想提醒大家？複製一段文字貼到群組</b></summary>${remind}</details>` : ''}
-    ${ev.isOwner ? ownerCard() : ''}
-    ${ev.joined && !ev.isOwner ? '<p><button class="link" id="leaveBtn">退出這個活動</button></p>' : ''}`;
+    <p class="muted">${esc(datesSummary(c))}・約 ${dur(effMin(c))}</p>
+    ${ev.place ? `<p>📍 ${placeHtml(ev.place)}</p>` : ''}`;
+  const invited = !ev.joined && !ev.decided && ev.status === 'open';
+  if (ev.joined && ui.filling) {
+    $app.innerHTML = `${head}
+      <div class="card" id="editorCard"><h2>你什麼時候可以？</h2><div id="editorWrap"></div></div>
+      <p class="center"><button class="link" id="skipBtn">先不填，看目前結果</button></p>`;
+  } else if (invited) {
+    const owner = ev.members.find((m) => m.id === ev.ownerId);
+    $app.innerHTML = `${demoBanner()}<div class="card hero">
+      <p class="muted">${owner ? `${avatar(owner)} ${esc(owner.name)} 想約你` : '你收到一個邀請'}</p>
+      <h1>${esc(ev.title)}</h1>
+      <p>${esc(datesSummary(c))}</p>
+      ${ev.place ? `<p>📍 ${placeHtml(ev.place)}</p>` : ''}
+      <button class="primary big" id="joinBtn">填我可以的時間</button>
+      <p class="muted">點一點就好，之後隨時可以改</p></div>
+      ${ev.members.length > 1 ? '<div class="card"><h2 id="memberTitle"></h2><div class="chips" id="members"></div></div>' : ''}`;
+  } else {
+    const alone = ev.members.length < 2;
+    const remind = `<div class="row">${share ? '<button type="button" class="primary big" id="remindShare">傳到 LINE 群組</button>' : ''}
+        <button type="button" class="${share ? '' : 'primary '}big" id="remindCopy">${share ? '複製文字' : '複製文字，貼到群組'}</button></div>
+      <details class="more" id="remindMore"><summary>先看看文字</summary><textarea id="remindText" rows="7"></textarea></details>`;
+    const remindTitle = ev.decided ? '告訴大家時間定好了' : alone ? `${created ? '建好了！' : ''}邀請大家` : '提醒大家';
+    const remindCard = ev.isOwner ? `<div class="card"><h2>${remindTitle}</h2>${remind}</div>` : '';
+    const mine = ev.members.find((m) => m.id === auth.me.id);
+    const mineCard = !ev.joined ? '' : myFilled(ev)
+      ? `<div class="card"><div class="row"><h2 class="grow" style="margin:0">我的時間</h2><button type="button" id="fillBtn">修改</button></div>
+          <div class="detail">${personSummary(mine, true)}</div></div>`
+      : ev.decided ? '' : `<div class="card"><h2>你還沒填</h2><button type="button" class="${alone ? '' : 'primary '}big" id="fillBtn">填我可以的時間</button></div>`;
+    $app.innerHTML = `${head}
+      ${ev.joined || ev.decided ? '' : '<div class="card"><h2>已經停止加入</h2><p class="muted">想加入的話，請發起人重新開放。</p></div>'}
+      ${alone ? remindCard : ''}
+      ${myFilled(ev) ? '' : mineCard}
+      ${alone && !myFilled(ev) ? '' : '<div class="card" id="result"></div>'}
+      ${alone ? '' : remindCard}
+      ${myFilled(ev) ? mineCard : ''}
+      ${alone ? '' : `<div class="card"><h2 id="memberTitle">成員</h2><div class="chips" id="members"></div></div>
+      <details class="card" id="heatCard"><summary><b>看大家的時間</b></summary>
+        <div id="heatWrap"></div><div class="detail" id="detail"></div></details>`}
+      ${ev.joined && !ev.isOwner ? `<details class="card"><summary><b>提醒大家填時間</b></summary>${remind}</details>` : ''}
+      ${ev.isOwner ? ownerCard() : ''}
+      ${ev.joined && !ev.isOwner ? '<p class="center"><button class="link" id="leaveBtn">退出這個活動</button></p>' : ''}`;
+  }
   bindDemo(); bindCopy($app);
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('click', fn); };
-  on('shareBtn', () => liff.shareTargetPicker([{ type: 'text', text: `來喬「${ev.title}」的時間：${inviteUrl(ev.id)}` }]).catch(() => {}));
   on('remindCopy', async () => {
     const t = document.getElementById('remindText');
     try { await navigator.clipboard.writeText(t.value); toast('已複製，貼到群組吧'); }
-    catch { t.select(); toast(document.execCommand('copy') ? '已複製，貼到群組吧' : '請長按文字複製'); }
+    catch { document.getElementById('remindMore').open = true; drawRemind(); t.select(); toast(document.execCommand('copy') ? '已複製，貼到群組吧' : '請長按文字複製'); }
   });
   on('remindShare', () => liff.shareTargetPicker([{ type: 'text', text: document.getElementById('remindText').value }]).catch(() => {}));
   const $rt = document.getElementById('remindText');
   if ($rt) $rt.addEventListener('input', () => { $rt.dataset.edited = '1'; });
-  // 加入後直接捲到畫時間的地方
+  document.getElementById('remindMore')?.addEventListener('toggle', drawRemind);
   on('joinBtn', async () => {
-    await act(() => call('join', { id: ev.id }), '已加入，畫出你可以的時間吧', true);
-    scrollToEditor();
+    const b = document.getElementById('joinBtn'); b.disabled = true;
+    try { await call('join', { id: ev.id }); await loadEv(ev.id); } catch (err) { b.disabled = false; return toast(err.message); }
+    setFilling(true);
   });
+  on('fillBtn', () => setFilling(true));
+  on('skipBtn', async () => { if (await flushSave()) setFilling(false); });
   on('leaveBtn', async () => {
     if (!confirm('確定要退出嗎？你填的時間會一起刪掉。')) return;
     try { await call('remove', { id: ev.id, userId: auth.me.id }); toast('已退出'); go(home()); } catch (err) { toast(err.message); }
   });
-  if (ev.isOwner) bindOwner();
-  drawResult(); drawMembers(); drawEditor(); drawHeat();
+  if (document.getElementById('ownDelete')) bindOwner();
+  drawResult(); drawMembers(); drawEditor(); drawHeat(); drawSaveBar();
+}
+
+// 進入／離開「填時間」畫面
+function setFilling(v) {
+  ui.filling = v; ui.openDay = null;
+  drawEvent(); window.scrollTo(0, 0);
+}
+// 把還沒存的存完；存不成功回傳 false（錯誤訊息已經顯示）
+async function flushSave() {
+  while (savingP) await savingP;
+  if (dirty && !(await save())) return false;
+  while (savingP) await savingP;
+  return !dirty;
+}
+// 按「填好了」：什麼都沒選就先確認是不是真的都不行
+async function finishFilling() {
+  if (!ui.filling) return;
+  if (ui.draft.every((v) => v === '0')) {
+    if (!confirm('你沒有選任何時間，代表這幾天都不行，要這樣送出嗎？')) return;
+    setDirty(true);
+  }
+  if (!(await flushSave()) || !ui.filling) return;
+  setFilling(false);
+  toast('✓ 收到你的時間了');
 }
 
 function myFilled(ev) {
@@ -613,18 +671,18 @@ function reminderText(ev) {
     const d = ev.decided, long = d.end - d.start > a.g.need;
     parts.push(`📌 時間定好了！\n${windowLabel(c, d)}（${modeOf(d.mode)}）${long ? `\n這段時間內挑 ${dur(effMin(c))}就好` : ''}`);
     cta = '👉 詳情看這裡';
-  } else if (a.joinWait) {
-    parts.push(`⏳ 還有人還沒加入（目前 ${ev.members.length}/${ev.expect} 人）\n還沒加入的點連結加入，畫一下你可以的時間 🙏`);
+  } else if (a.joinWait && ev.members.length > 1) {
+    parts.push(`⏳ 還有人還沒加入（目前 ${ev.members.length}/${ev.expect} 人）\n還沒加入的點連結加入，填一下你可以的時間 🙏`);
     if (a.pending.length) parts.push(`還沒填：${names(a.pending)}`);
-  } else if (!a.filled.length) {
-    parts.push(`來喬時間囉！\n點連結用 LINE 登入，畫出你可以的時間 🙏${ev.status === 'open' ? '\n還沒加入的人點進去就能加入' : ''}`);
+  } else if (!a.filled.length || ev.members.length < 2) {
+    parts.push(`來喬時間囉！\n點連結用 LINE 登入，點一點你可以的時間 🙏`);
   } else if (a.kind) {
     const ws = a.windows.slice(0, 3).map((w) => `・${windowLabel(c, w)}`).join('\n');
     parts.push(`✅ 目前大家都可以（${modeOf(a.kind)}）\n${ws}${a.windows.length > 3 ? '\n・…還有其他時段' : ''}`);
     if (a.pending.length) parts.push(`⏳ 還沒填：${names(a.pending)}\n麻煩填一下，結果可能還會變 🙏`);
     else cta = '👉 點連結看結果';
   } else if (a.pending.length) {
-    parts.push(`⏳ 還沒填：${names(a.pending)}\n麻煩點連結畫一下你可以的時間 🙏`);
+    parts.push(`⏳ 還沒填：${names(a.pending)}\n麻煩點連結填一下你可以的時間 🙏`);
   } else {
     const close = a.closest.slice(0, 2).map((x) => `・${windowLabel(c, x)}\n　差 ${x.missing.join('、')}`).join('\n');
     parts.push(`😵 大家都填完了，但找不到 ${dur(effMin(c))}所有人都可以的時間`);
@@ -641,6 +699,7 @@ function drawRemind() {
   // 使用者正在改的時候不要蓋掉
   if ($t && !$t.dataset.edited && document.activeElement !== $t) {
     $t.value = reminderText(ui.ev);
+    if (!$t.offsetParent) return;  // 收起來的時候量不到高度，展開時會再叫一次
     // 高度跟著內容長，整段一眼看完不用捲
     $t.style.height = 'auto'; $t.style.height = `${$t.scrollHeight + 2}px`;
   }
@@ -650,39 +709,38 @@ function drawResult() {
   const ev = ui.ev, c = ev.config;
   const $r = document.getElementById('result');
   drawRemind();
+  if (!$r) return;
   if (ev.decided) {
     const d = ev.decided, g = geom(c), long = d.end - d.start > g.need;
-    $r.innerHTML = `<div class="status decided"><h2>📌 已定案</h2>
-      <p><b>${esc(windowLabel(c, d))}</b>・${d.mode === 'online' ? '線上' : '線下'}</p>
+    $r.innerHTML = `<div class="status decided"><h2>📌 時間定好了</h2>
+      <p class="when">${esc(windowLabel(c, d))}</p><p>${d.mode === 'online' ? '線上' : '見面'}</p>
       ${long ? `<p class="muted">這段時間內挑 ${dur(effMin(c))}就好。</p>` : ''}
-      ${ev.isOwner ? '<p><button class="small" id="undecide">取消定案</button></p>' : ''}</div>`;
+      ${ev.isOwner ? '<p><button class="small" id="undecide">改約別的時間</button></p>' : ''}</div>`;
     const u = document.getElementById('undecide');
-    if (u) u.addEventListener('click', () => act(() => call('update', { id: ev.id, decided: null }), '已取消定案'));
+    if (u) u.addEventListener('click', () => act(() => call('update', { id: ev.id, decided: null }), '可以重新選了', true));
     return;
   }
   const a = analyze(ev);
   const total = ev.members.length;
-  // 自己還沒算進去的時候說清楚，免得以為時間已經定好、不用填
-  const notMe = a.filled.length && !a.joinWait && !myFilled(ev)
-    ? `<p class="mine-note">${ev.joined ? '你還沒填，下面是' : '你還沒加入，下面是'}已填的 ${a.filled.length} 人的結果。
-      ${ev.joined ? '<button type="button" class="small primary" id="goFill">去畫我的時間</button>' : ''}</p>` : '';
   const who = a.pending.length ? `已填的 ${a.filled.length} 人` : '大家';
-  const decideBtn = (w) => ev.isOwner ? ` <button class="small" data-decide="${w.day},${w.start},${w.end}">定這個</button>` : '';
-  const list = (ws) => `<ul>${ws.map((w) => `<li>${esc(windowLabel(c, w))}${decideBtn(w)}</li>`).join('')}</ul>`;
+  const decideBtn = (w) => ev.isOwner ? `<button class="small primary" data-decide="${w.day},${w.start},${w.end}">選這個</button>` : '';
+  const list = (ws) => `<div class="wins">${ws.map((w) => `<div><span class="grow">${esc(dayLabel(c, w.day))} <span class="nowrap">${slotTime(c, w.start)}–${slotTime(c, w.end)}</span></span>${decideBtn(w)}</div>`).join('')}</div>`;
   const waitNote = a.pending.length
-    ? `<p class="muted">已填 ${a.filled.length}/${total} 人，還在等：${esc(a.pending.map((m) => m.name).join('、'))}。結果可能還會變。</p>` : '';
+    ? `<p class="muted">還在等 ${esc(a.pending.map((m) => m.name).join('、'))}，結果可能會變。</p>` : '';
   let html;
-  if (a.joinWait) {
+  if (total < 2) {
+    html = '<div class="status wait"><h2>⏳ 等大家加入</h2><p>把邀請貼到群組，有人填了就會看到結果。</p></div>';
+  } else if (a.joinWait) {
     html = `<div class="status wait"><h2>⏳ 還有人還沒加入</h2>
-      <p>預計 ${ev.expect} 人，目前加入 ${total} 人。人到齊、填好之後，才會算出大家都可以的時間。</p>
+      <p>預計 ${ev.expect} 人，目前加入 ${total} 人。人到齊就會公布時間。</p>
       ${a.pending.length ? `<p class="muted">已加入但還沒填：${esc(a.pending.map((m) => m.name).join('、'))}</p>` : ''}
-      ${ev.isOwner ? '<p class="muted">人數估錯了？到下面「發起人設定」改預計人數。</p>' : ''}</div>`;
+      ${ev.isOwner ? '<p class="muted">人數估錯了？到下面「活動設定」改。</p>' : ''}</div>`;
   } else if (!a.filled.length) {
-    html = `<div class="status wait"><h2>還沒有人填</h2><p>${ev.joined ? '在「我的時間」畫出你可以的時間。' : '加入後就能填時間。'}</p></div>`;
+    html = `<div class="status wait"><h2>⏳ 還沒有人填</h2></div>`;
   } else if (a.kind === 'offline') {
-    html = `<div class="status ok-off"><h2>✅ ${c.mode === 'both' ? '可以線下見面' : '找到時間了'}</h2><p>這些時間${who}都能到場：</p>${list(a.windows)}${waitNote}</div>`;
+    html = `<div class="status ok-off"><h2>✅ ${a.pending.length ? '目前可以的時間' : '找到大家都可以的時間了'}</h2><p>${who}都能見面${ev.isOwner && !a.pending.length ? '，選一個吧' : ''}：</p>${list(a.windows)}${waitNote}</div>`;
   } else if (a.kind === 'online') {
-    html = `<div class="status ok-on"><h2>💻 ${c.mode === 'both' ? '線下湊不齊，改線上' : '找到時間了'}</h2><p>這些時間${who}都能上線：</p>${list(a.windows)}${waitNote}</div>`;
+    html = `<div class="status ok-on"><h2>💻 ${c.mode === 'both' ? '見面湊不齊，線上可以' : a.pending.length ? '目前可以的時間' : '找到大家都可以的時間了'}</h2><p>${who}都能上線${ev.isOwner && !a.pending.length ? '，選一個吧' : ''}：</p>${list(a.windows)}${waitNote}</div>`;
   } else {
     const close = a.closest.length ? `<p>最接近的時段：</p><ul>${a.closest.map((x) =>
       `<li>${esc(windowLabel(c, x))}：${x.can}/${a.filled.length} 人可以${x.missing.length ? `，差 ${esc(x.missing.join('、'))}` : ''}</li>`).join('')}</ul>` : '';
@@ -690,17 +748,16 @@ function drawResult() {
       ? `<div class="status wait"><h2>目前還找不到共同時間</h2>${waitNote}${close}</div>`
       : `<div class="status warn"><h2>⚠️ 大家都填完了，但找不到時間</h2><p>沒有連續 ${dur(effMin(c))}所有人都可以的時段。請大家看看能不能調整，改完會自動更新。</p>${close}</div>`;
   }
-  $r.innerHTML = notMe + html;
-  const gf = document.getElementById('goFill');
-  if (gf) gf.addEventListener('click', scrollToEditor);
+  $r.innerHTML = html;
   $r.querySelectorAll('[data-decide]').forEach((b) => b.addEventListener('click', () => {
     const [day, start, end] = b.dataset.decide.split(',').map(Number);
-    act(() => call('update', { id: ev.id, decided: { day, start, end, mode: a.kind } }), '已定案');
+    act(() => call('update', { id: ev.id, decided: { day, start, end, mode: a.kind } }), '定好了，告訴大家吧', true);
   }));
 }
 
 function drawMembers() {
   const ev = ui.ev, g = geom(ev.config);
+  if (!document.getElementById('members')) return;
   document.getElementById('memberTitle').textContent = `成員（${ev.members.length}${ev.expect ? `／預計 ${ev.expect}` : ''}）`;
   const $m = document.getElementById('members');
   const label = (m) => `${esc(m.name)}${m.id === ev.ownerId ? '（發起人）' : ''}`;
@@ -719,7 +776,7 @@ function drawMembers() {
     act(() => call('remove', { id: ev.id, userId: m.id }), '已移除');
   }));
   $m.querySelectorAll('[data-look]').forEach((b) => b.addEventListener('click', () => {
-    ui.focus = b.dataset.look; drawHeat();
+    ui.focus = b.dataset.look; document.getElementById('heatCard').open = true; drawHeat();
     document.getElementById('heatCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }));
 }
@@ -758,23 +815,100 @@ function drawEditor() {
     const mine = ev.members.find((m) => m.id === auth.me.id);
     ui.draft = (mine && mine.slots.length === g.total ? mine.slots : '0'.repeat(g.total)).split('');
   }
-  const brushes = c.mode === 'both'
-    ? [['2', 'off', '線下可'], ['1', 'on', '只能線上'], ['0', 'no', '不行']]
-    : [['2', 'off', '可以'], ['0', 'no', '不行']];
+  // 只能約見面或只能約線上的活動，沒有顏色要選，直接點
+  const brushes = c.mode === 'both' ? [['2', 'off', '可以見面'], ['1', 'on', '只能線上']] : [];
   if (!brushes.some((b) => b[0] === ui.brush)) ui.brush = '2';
-  pageDays().forEach((d) => ui.seen.add(d));
-  $wrap.innerHTML = `
-    <p class="muted">選一種顏色，在格子上點或滑。點日期可以整天填滿。沒畫到的格子算「不行」。</p>
-    <div class="toolbar">${brushes.map(([v, cls, t]) => `<button type="button" class="brush ${v === ui.brush ? 'active' : ''}" data-brush="${v}"><span class="dot ${cls}"></span>${t}</button>`).join('')}</div>
-    ${pagerHtml()}${gridHtml((i) => `<div class="cell v${ui.draft[i]}" data-i="${i}"></div>`, true)}
-    <div class="save-inline" id="saveInline"></div>`;
-  drawSaveInline();
+  const fine = store.get('useGrid', false);
+  const tools = `<p class="lead">${fine ? '在格子上點或滑，再點一次取消。' : '點一下你可以的時間，再點一次取消。'}</p>
+    ${brushes.length ? `<div class="toolbar">${brushes.map(([v, cls, t]) => `<button type="button" class="brush ${v === ui.brush ? 'active' : ''}" aria-pressed="${v === ui.brush}" data-brush="${v}"><span class="dot ${cls}"></span>${t}</button>`).join('')}</div>` : ''}`;
+  const swap = `<p class="center"><button type="button" class="link" id="swapBtn">${fine ? '改回點早上、下午、晚上' : '想用滑的？改用時間格'}</button></p>`;
+  if (fine) {
+    pageDays().forEach((d) => ui.seen.add(d));
+    $wrap.innerHTML = `${tools}${pagerHtml()}${gridHtml((i) => `<div class="cell v${ui.draft[i]}" data-i="${i}"></div>`, true)}
+      <div class="save-inline" id="saveInline"></div>${swap}`;
+    drawSaveInline();
+  } else {
+    $wrap.innerHTML = `${tools}<div id="days">${quickDays().map((d) => `<div class="day" data-day="${d}">${dayHtml(d)}</div>`).join('')}</div>${swap}`;
+    bindQuick(document.getElementById('days'));
+  }
   $wrap.querySelectorAll('.brush').forEach((b) => b.addEventListener('click', () => {
     ui.brush = b.dataset.brush;
-    $wrap.querySelectorAll('.brush').forEach((x) => x.classList.toggle('active', x === b));
+    $wrap.querySelectorAll('.brush').forEach((x) => { x.classList.toggle('active', x === b); x.setAttribute('aria-pressed', x === b); });
   }));
+  document.getElementById('swapBtn').addEventListener('click', () => { store.set('useGrid', !fine); drawEditor(); scrollToEditor(); });
+  if (!fine) return;
   bindPager($wrap);
   bindPaint($wrap.querySelector('.grid'), g);
+}
+
+// ---------- 點選時間：每天一列，點「早上／下午／晚上」，要更細就展開選幾點 ----------
+const PERIODS = [['凌晨', 0, 360], ['早上', 360, 720], ['下午', 720, 1080], ['晚上', 1080, 1440]];
+// 活動時段落在哪幾段，每段是第幾格到第幾格
+function periods(c) {
+  return PERIODS.map(([name, a, b]) => {
+    const from = Math.max(a, c.startMin), to = Math.min(b, c.endMin);
+    return { name, start: Math.ceil((from - c.startMin) / c.slotMin), end: Math.ceil((to - c.startMin) / c.slotMin) };
+  }).filter((p) => p.end > p.start);
+}
+// 已經過去、也沒填過的日子不用再問
+function quickDays() {
+  const c = ui.ev.config, n = geom(c).nslot, today = ymd(new Date());
+  const all = c.dates.map((_, d) => d);
+  const left = all.filter((d) => c.dates[d] >= today || ui.draft.slice(d * n, (d + 1) * n).some((v) => v !== '0'));
+  return left.length ? left : all;
+}
+function shortTime(c, s) { const t = c.startMin + s * c.slotMin; return t % 60 ? hm(t) : String(t / 60); }
+// 一段時間目前的樣子：整段選了、選一部分（寫出幾點到幾點）、還沒選
+function rangeState(d, start, end) {
+  const c = ui.ev.config, base = d * geom(c).nslot;
+  const vals = ui.draft.slice(base + start, base + end), on = vals.filter((v) => v !== '0');
+  const label = `${shortTime(c, start)}–${shortTime(c, end)}`;
+  if (!on.length) return { cls: '', label };
+  if (on.length === vals.length) return { cls: vals.every((v) => v === '2') ? 'v2' : vals.every((v) => v === '1') ? 'v1' : 'part', label };
+  const a = vals.findIndex((v) => v !== '0'), b = vals.length - [...vals].reverse().findIndex((v) => v !== '0');
+  return { cls: 'part', label: b - a === on.length ? `${shortTime(c, start + a)}–${shortTime(c, start + b)}` : '選了一些' };
+}
+function dayHtml(d) {
+  const c = ui.ev.config, g = geom(c), ps = periods(c), base = d * g.nslot;
+  const single = ps.length === 1, open = single || ui.openDay === d;
+  const all = rangeState(d, 0, g.nslot);
+  const btn = (p) => {
+    const st = rangeState(d, p.start, p.end), full = st.cls === 'v1' || st.cls === 'v2';
+    return `<button type="button" class="pick ${st.cls}" aria-pressed="${full}" data-r="${p.start},${p.end}"><b>${full ? '✓ ' : ''}${p.name}</b><small>${st.label}</small></button>`;
+  };
+  const slots = (p) => Array.from({ length: p.end - p.start }, (_, k) => {
+    const s = p.start + k, v = ui.draft[base + s];
+    return `<button type="button" class="pick slot v${v}" aria-pressed="${v !== '0'}" data-r="${s},${s + 1}">${slotTime(c, s)}</button>`;
+  }).join('');
+  return `<div class="row"><b class="grow">${esc(dayLabel(c, d))}</b>
+      ${single ? '' : `<button type="button" class="small" data-open aria-expanded="${open}">${open ? '收起' : '選幾點'}</button>`}
+      <button type="button" class="small pick ${all.cls === 'part' ? '' : all.cls}" aria-pressed="${all.cls === 'v1' || all.cls === 'v2'}" data-r="0,${g.nslot}">${single ? '全選' : '整天'}</button></div>
+    ${single ? '' : `<div class="picks">${ps.map(btn).join('')}</div>`}
+    ${open ? ps.map((p) => `${single ? '' : `<p class="muted">${p.name}</p>`}<div class="slots">${slots(p)}</div>`).join('') : ''}`;
+}
+function bindQuick($days) {
+  const n = geom(ui.ev.config).nslot;
+  const redraw = (d, key) => {
+    const el = $days.querySelector(`.day[data-day="${d}"]`);
+    if (!el) return;
+    el.innerHTML = dayHtml(d);
+    if (key) el.querySelector(key)?.focus({ preventScroll: true });
+  };
+  $days.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const d = +b.closest('.day').dataset.day;
+    if (b.dataset.open !== undefined) {
+      const prev = ui.openDay; ui.openDay = prev === d ? null : d;
+      if (prev !== null && prev !== d) redraw(prev);
+      return redraw(d, '[data-open]');
+    }
+    const [from, to] = b.dataset.r.split(',').map(Number), idx = [];
+    for (let s = from; s < to; s++) idx.push(d * n + s);
+    const v = idx.every((i) => ui.draft[i] === ui.brush) ? '0' : ui.brush;
+    idx.forEach((i) => { ui.draft[i] = v; });
+    redraw(d, `[data-r="${b.dataset.r}"]`);
+    setDirty(true);
+  });
 }
 
 function bindPaint($g, g) {
@@ -845,22 +979,24 @@ function setDirty(v) {
     editVer++;
     autoTimer = setTimeout(() => save(true), AUTO_SAVE_MS);
     autoDue = Date.now() + AUTO_SAVE_MS;
-    setSaveMsg('停手 2 秒會自動儲存<br>也可以直接按');
   }
   if (!v) autoDue = 0;
-  document.getElementById('savebar').classList.toggle('show', v);
-  drawCountdown(); drawSaveInline();
+  drawCountdown(); drawSaveInline(); drawSaveBar();
 }
 
-// 時間格正下方的儲存狀態：有改就是大按鈕，存好了打勾
+// 填時間的時候，下面固定一顆「填好了」；旁邊說明現在存了沒
+function drawSaveBar() {
+  const show = ui.filling && !!document.getElementById('editorWrap');
+  document.getElementById('savebar').classList.toggle('show', show);
+  if (!show) return;
+  const any = ui.draft && ui.draft.some((v) => v !== '0');
+  setSaveMsg(dirty ? '自動儲存中…' : myFilled(ui.ev) ? '✓ 已儲存' : any ? '' : '沒點的時間算不行');
+}
+
+// 時間格正下方：還有哪幾天沒翻到
 function drawSaveInline() {
   const $s = document.getElementById('saveInline');
-  if (!$s || !ui.ev) return;
-  const mine = ui.ev.members.find((m) => m.id === auth.me.id);
-  if (dirty) $s.innerHTML = '<button type="button" class="save-cta" data-save>儲存我的時間</button><span class="muted">停手 2 秒會自動儲存</span>' + countdownHtml();
-  else if (mine && mine.slots.length === geom(ui.ev.config).total) $s.innerHTML = '<span class="saved">✓ 已儲存</span><span class="muted">要改的話直接畫，會自動儲存</span>';
-  else $s.innerHTML = '<span class="muted">畫好後會自動儲存</span>';
-  $s.insertAdjacentHTML('beforeend', unseenHtml());
+  if ($s && ui.ev) $s.innerHTML = unseenHtml();
 }
 
 // 手機一頁只看得到幾天：還沒翻到、也還沒畫的日子提醒一下，免得整天被當成「不行」
@@ -883,7 +1019,7 @@ document.addEventListener('click', (e) => {
 // 同一時間只存一次；存的途中又要存，就等這次結束再存一次
 function save(auto) {
   if (savingP) { saveAgain = true; return savingP; }
-  if (!dirty || !ui.ev) return Promise.resolve();
+  if (!dirty || !ui.ev) return Promise.resolve(true);
   savingP = doSave(auto).finally(() => {
     savingP = null;
     if (saveAgain) { saveAgain = false; if (dirty) save(true); }
@@ -894,34 +1030,38 @@ function save(auto) {
 async function doSave(auto) {
   // 先把要存的東西記下來：存的途中可能換頁，或又畫了新的格子
   const rid = routeId, ver = editVer, id = ui.ev.id, slots = ui.draft.join('');
-  const busy = (on) => document.querySelectorAll('[data-save], #saveBtn').forEach((b) => { b.disabled = on; b.textContent = on ? '儲存中…' : '儲存我的時間'; });
+  // 自動儲存在背景做，按鈕不變；自己按的才顯示「儲存中」
+  const busy = (on) => { if (!auto) document.querySelectorAll('[data-save], #saveBtn').forEach((b) => { b.disabled = on; b.textContent = on ? '儲存中…' : '填好了'; }); };
   clearTimeout(autoTimer); autoDue = 0; drawCountdown();
   busy(true);
   try {
     await call('save', { id, slots });
     if (ver === editVer) setDirty(false);
-    toast(auto ? '✓ 已自動儲存' : '已儲存，大家看得到你的時間了');
     if (rid === routeId) {
       await loadEv(id);
-      if (rid === routeId) { drawResult(); drawMembers(); drawHeat(); drawSaveInline(); }
+      if (rid === routeId) { drawResult(); drawMembers(); drawHeat(); drawSaveInline(); drawSaveBar(); }
     }
+    busy(false);
+    return true;
   } catch (err) {
     if (err.message === '時間資料格式不對' && rid === routeId) {
       clearTimeout(autoTimer); dirty = false;
       await loadEv(id).catch(() => {});
       if (rid === routeId) { setDirty(false); drawEvent(); }
-      toast('發起人剛改了日期或時段，請再畫一次');
-      busy(false); return;
+      toast('發起人剛改了日期或時段，請再選一次');
+      busy(false); return false;
     }
     toast(err.message);
-    setSaveMsg('⚠️ 儲存失敗<br>請按儲存再試一次');
+    setSaveMsg('⚠️ 沒存到，請再按一次');
   }
   busy(false);
+  return false;
 }
 
 function drawHeat() {
   const ev = ui.ev, a = analyze(ev), total = a.filled.length, c = ev.config;
   const $h = document.getElementById('heatWrap');
+  if (!$h) return;
   // 發起人可以單獨看某一個人的時間
   const focus = ev.isOwner ? ev.members.find((m) => m.id === ui.focus) : null;
   if (!focus) ui.focus = null;
@@ -931,7 +1071,7 @@ function drawHeat() {
   if (focus) {
     const filled = focus.slots.length === a.g.total;
     const legend = c.mode === 'both'
-      ? '<span class="dot off"></span> 線下可　<span class="dot on"></span> 只能線上　<span class="dot no"></span> 不行'
+      ? '<span class="dot off"></span> 可以見面　<span class="dot on"></span> 只能線上　<span class="dot no"></span> 不行'
       : '<span class="dot off"></span> 可以　<span class="dot no"></span> 不行';
     $h.innerHTML = picker + `<p class="muted">${esc(focus.name)} 的時間：${legend}</p>` + pagerHtml() +
       gridHtml((i) => `<div class="cell ${filled ? 'v' + focus.slots[i] : ''}"></div>`, false);
@@ -939,7 +1079,7 @@ function drawHeat() {
     document.getElementById('detail').innerHTML = personSummary(focus);
     return;
   }
-  const note = `<p class="muted">${c.mode === 'both' ? '<span class="dot off"></span> 全部已填的人都能線下　<span class="dot on"></span> 都能線上' : '<span class="dot off"></span> 全部已填的人都可以'}。數字是「可以的人數／已填人數」，點格子看是誰。</p>`;
+  const note = `<p class="muted">${c.mode === 'both' ? '<span class="dot off"></span> 都能見面　<span class="dot on"></span> 都能線上' : '<span class="dot off"></span> 都可以'}　點格子看是誰</p>`;
   $h.innerHTML = picker + note + pagerHtml() + gridHtml((i) => {
     const can = a.filled.filter((m) => a.can(m.slots[i])).length;
     const off = a.filled.filter((m) => m.slots[i] === '2').length;
@@ -960,10 +1100,10 @@ function bindFocus(root) {
 }
 
 // 一個人每天可以的時段，用文字列出來（手機一次只看得到幾天，文字比較好掃）
-function personSummary(m) {
+function personSummary(m, self) {
   const c = ui.ev.config, g = geom(c);
   if (m.slots.length !== g.total) return `<span class="muted">${esc(m.name)} 還沒填時間。</span>`;
-  const kind = { 2: c.mode === 'both' ? '線下 ' : '', 1: '只能線上 ' };
+  const kind = { 2: '', 1: '只能線上 ' };
   const lines = [];
   for (let d = 0; d < g.days; d++) {
     const parts = [];
@@ -976,7 +1116,7 @@ function personSummary(m) {
     }
     if (parts.length) lines.push(`${esc(dayLabel(c, d))}：${esc(parts.join('、'))}`);
   }
-  return `<b>${esc(m.name)} 可以的時間</b><br>${lines.length ? lines.join('<br>') : '每個時段都不行'}`;
+  return `${self ? '' : `<b>${esc(m.name)} 可以的時間</b><br>`}${lines.length ? lines.join('<br>') : '每個時段都不行'}`;
 }
 
 function drawDetail(a) {
@@ -985,7 +1125,7 @@ function drawDetail(a) {
   const i = ui.sel, d = Math.floor(i / a.g.nslot), s = i % a.g.nslot;
   const pick = (v) => a.filled.filter((m) => m.slots[i] === v).map((m) => m.name).join('、') || '—';
   const rows = c.mode === 'both'
-    ? `<span class="dot off"></span> 線下：${esc(pick('2'))}<br><span class="dot on"></span> 只能線上：${esc(pick('1'))}<br>`
+    ? `<span class="dot off"></span> 可以見面：${esc(pick('2'))}<br><span class="dot on"></span> 只能線上：${esc(pick('1'))}<br>`
     : `<span class="dot off"></span> 可以：${esc(pick('2'))}<br>`;
   $d.innerHTML = `<b>${esc(dayLabel(c, d))} ${slotTime(c, s)}–${slotTime(c, s + 1)}</b><br>${rows}
     <span class="dot no"></span> 不行：${esc(pick('0'))}${a.pending.length ? `<br><span class="muted">未填：${esc(a.pending.map((m) => m.name).join('、'))}</span>` : ''}`;
@@ -994,9 +1134,9 @@ function drawDetail(a) {
 // ---------- 發起人設定 ----------
 function ownerCard() {
   const ev = ui.ev;
-  return `<div class="card">
-    <h2>發起人設定</h2>
-    <p><b>邀請連結</b></p>${linkBox(inviteUrl(ev.id))}
+  return `<details class="card">
+    <summary><b>活動設定</b></summary>
+    <span class="label">邀請連結</span>${linkBox(inviteUrl(ev.id))}
     <label for="ownTitle">活動名稱</label>
     <div class="row"><input id="ownTitle" class="grow" maxlength="40" value="${esc(ev.title)}"><button type="button" id="ownTitleBtn">改名</button></div>
     <label for="ownPlace">地點（選填，留空就是不顯示）</label>
@@ -1007,7 +1147,7 @@ function ownerCard() {
     <div class="row"><span class="grow">${ev.status === 'open' ? '開放中：拿到連結的人都能加入' : '已關閉：只有現有成員'}</span>
       <button type="button" id="ownStatus">${ev.status === 'open' ? '關閉加入' : '重新開放'}</button></div>
     <span class="label">日期和時段</span>
-    <p><a class="btn" href="?edit=${ev.id}" data-nav>修改日期、時段、形式</a></p>
+    <p><a class="btn" href="?edit=${ev.id}" data-nav>改日期、時段、見面方式</a></p>
     <p class="muted">大家已經填好的時間會跟著搬過去。</p>
     <span class="label">下一輪</span>
     <p><a class="btn" href="?new&copy=${ev.id}" data-nav>複製成新活動</a></p>
@@ -1015,7 +1155,7 @@ function ownerCard() {
     <span class="label">刪除</span>
     <p><button type="button" class="danger" id="ownDelete">刪除這個活動</button></p>
     <p class="muted">所有人填的時間會一起刪掉，無法復原。</p>
-  </div>`;
+  </details>`;
 }
 function bindOwner() {
   const ev = ui.ev;
@@ -1039,7 +1179,7 @@ function bindOwner() {
 
 // ---------- 啟動 ----------
 // 舊版網頁（快取）的按鈕沒有 data-save、也沒有分享鈕，一起照顧到
-document.addEventListener('click', (e) => { if (e.target.closest('[data-save], #saveBtn')) save(); });
+document.addEventListener('click', (e) => { if (e.target.closest('[data-save], #saveBtn')) finishFilling(); });
 document.getElementById('shareApp')?.addEventListener('click', shareApp);
 let lastPP = perPage();
 window.addEventListener('resize', () => {
