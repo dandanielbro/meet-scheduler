@@ -262,12 +262,17 @@ document.addEventListener('click', (e) => {
 window.addEventListener('popstate', () => { if (dirty) save(true); setDirty(false); route(); });
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 
+// 上方列固定在畫面上：不在首頁時，左邊回得去、右邊隨時能發起。正在填時間或填表單時不放「發起」，免得分心
 function renderTop() {
-  const me = auth.me;
-  document.getElementById('top').innerHTML = `
-    <a class="brand" href="${home()}" data-nav>喬時間</a><span class="grow"></span>
-    ${refresher ? `<button type="button" class="small" id="refreshBtn" ${refreshNow.busy ? 'disabled' : ''}>${refreshNow.busy ? '更新中…' : '↻ 重新整理'}</button>` : ''}
-    ${me ? `<span class="who">${avatar(me)}${esc(me.name)}</span>` : ''}`;
+  const me = auth.me, q = new URLSearchParams(location.search);
+  const isForm = q.has('new') || !!q.get('edit'), isHome = !q.get('e') && !isForm;
+  const back = q.get('edit') ? `<a class="btn back" href="?e=${esc(encodeURIComponent(q.get('edit')))}" data-nav>‹ 回活動</a>`
+    : `<a class="btn back" href="${home()}" data-nav>‹ 我的活動</a>`;
+  document.getElementById('top').innerHTML = `<div class="top">
+    ${isHome ? '<span class="brand">喬時間</span>' : back}<span class="grow"></span>
+    ${refresher ? `<button type="button" class="icon" id="refreshBtn" aria-label="重新整理" ${refreshNow.busy ? 'disabled' : ''}>↻</button>` : ''}
+    ${!isHome && !isForm && !ui.filling ? '<a class="btn" href="?new" data-nav>＋ 發起活動</a>' : ''}
+    ${me ? `<span class="who">${avatar(me)}${isHome ? esc(me.name) : ''}</span>` : ''}</div>`;
   const b = document.getElementById('refreshBtn');
   if (b) b.addEventListener('click', () => refreshNow(true));
 }
@@ -614,6 +619,7 @@ function drawEvent(created) {
     try { await call('remove', { id: ev.id, userId: auth.me.id }); toast('已退出'); go(home()); } catch (err) { toast(err.message); }
   });
   if (document.getElementById('ownDelete')) bindOwner();
+  renderTop();
   drawResult(); drawMembers(); drawEditor(); drawHeat(); drawSaveBar();
 }
 
